@@ -62,6 +62,8 @@ const LS_REDIRECT_URI = env("LIGHTSPEED_REDIRECT_URI") ||
   "https://sywoefzcfpeazlfdgltk.supabase.co/functions/v1/kiosk-quote?action=oauth-callback";
 const RESEND_API_KEY = env("RESEND_API_KEY");
 const QUOTE_FROM = env("QUOTE_EMAIL_FROM") || "Baby Central <quotes@mystrollers.com>";
+// Mike Dec 18, 2026: every quote made also emails staff automatically.
+const STAFF_QUOTE_EMAIL = env("STAFF_QUOTE_EMAIL") || "orders1@mystrollers.com";
 const STAFF_PIN_SHA256 = env("STAFF_PIN_SHA256"); // hex sha256 of staff PIN, never the PIN itself
 // Built-in origins always allowed (order.mystrollers.com added Dec 18,
 // 2026 when the short ordering domain went live — without it CORS
@@ -1268,6 +1270,55 @@ async function emailQuote(to: string, name: string, quoteNumber: string, items: 
   return r.ok;
 }
 
+
+const escHtml = (v: unknown) => clean(String(v ?? ""), 500)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+// Staff copy (Mike Dec 18, 2026): EVERY quote made emails
+// orders1@mystrollers.com automatically, whether or not the customer
+// asked for their own email. Updated quotes email too, marked Updated.
+// A failed staff email never blocks/fails the quote itself.
+async function emailStaffQuote(kind: "new" | "updated", quoteNumber: string,
+    customer: { name: string; phone: string; email?: string; mode?: string; notes?: string },
+    items: any[], discount: Discount | null = null, discountApplied = 0,
+    address: Address = emptyAddress(), unmapped: string[] = []) {
+  if (!RESEND_API_KEY || !isEmail(STAFF_QUOTE_EMAIL)) {
+    console.error("kiosk-quote staff email skipped: Resend or STAFF_QUOTE_EMAIL not configured");
+    return false;
+  }
+  const rows = items.map((i) => {
+    const price = Number(i.price ?? i.priceNum ?? 0);
+    return `<tr><td>${escHtml(i.name)}</td><td>× ${escHtml(i.qty ?? 1)}</td>` +
+      `<td>${price > 0 ? "$" + price.toFixed(2) : ""}</td></tr>`;
+  }).join("");
+  try {
+    const r = await fetchTimeout("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: QUOTE_FROM, to: [STAFF_QUOTE_EMAIL],
+        subject: `${kind === "new" ? "New" : "Updated"} kiosk quote #${quoteNumber} — ${clean(customer.name, 80)}`,
+        html: `<p><b>${kind === "new" ? "New" : "Updated"} kiosk quote #${escHtml(quoteNumber)}</b></p>
+          <p>Customer: ${escHtml(customer.name)}<br>Cell: ${escHtml(customer.phone)}` +
+          `${customer.email ? `<br>Email: ${escHtml(customer.email)}` : ""}` +
+          `${customer.mode ? `<br>Type: ${escHtml(customer.mode)}` : ""}</p>
+          <table>${rows}</table>
+          ${discount && discountApplied > 0 ? `<p>Staff discount (${escHtml(discountLabel(discount))}): -$${discountApplied.toFixed(2)}</p>` : ""}
+          ${addressLine(address) ? `<p>Delivery address: ${escHtml(addressLine(address))}</p>` : ""}
+          ${customer.notes ? `<p>Notes: ${escHtml(customer.notes)}</p>` : ""}
+          ${unmapped.length ? `<p><b>Ask at counter about:</b> ${escHtml(unmapped.join(", "))}</p>` : ""}
+          <p>Pay at the counter. Tax is calculated at the counter.</p>`,
+      }),
+    });
+    if (!r.ok) console.error("kiosk-quote staff email failed", "status=" + r.status, "quote=" + quoteNumber);
+    return r.ok;
+  } catch (e) {
+    console.error("kiosk-quote staff email error", "quote=" + quoteNumber, String(e).slice(0, 200));
+    return false;
+  }
+}
+
 // ---------- registry helpers (existing RPCs) ----------
 async function registryByCode(code: string) {
   const { data, error } = await db.rpc("get_registry_by_code", { p_code: code });
@@ -1378,16 +1429,20 @@ async function createQuote(req: Request, b: any, ip: string) {
       discount: discount ? { ...discount, applied: discountApplied } : null, discountWarning: discountWarning || undefined }),
     audit("create-quote", `create:${phone}`, { quoteNumber })]);
 
-  let emailed = false;
-  if (b.wantEmail) emailed = await emailQuote(email, name, quoteNumber, items,
-    "Tax is calculated at the counter. Baby gear delivered & assembled FREE; furniture delivery & assembly $149.",
-    discount, discountApplied, address);
+  const [emailed, staffEmailed] = await Promise.all([
+    b.wantEmail ? emailQuote(email, name, quoteNumber, items,
+      "Tax is calculated at the counter. Baby gear delivered & assembled FREE; furniture delivery & assembly $149.",
+      discount, discountApplied, address) : Promise.resolve(false),
+    emailStaffQuote("new", quoteNumber,
+      { name, phone, email, mode: b.mode || "shop", notes },
+      items, discount, discountApplied, address, unmapped),
+  ]);
   const warnings = [
     !addressSaved ? "Delivery address is on your quote — staff: please check it on the customer record at the counter." : "",
     unmapped.length ? `Please ask at the counter about: ${unmapped.join(", ")}` : "",
     discountWarning || (discount && discountApplied <= 0 ? "Staff discount did not apply in Lightspeed — please ask at the counter to add it." : ""),
   ].filter(Boolean);
-  return json(req, { quoteNumber, emailed, unmapped,
+  return json(req, { quoteNumber, emailed, staffEmailed, unmapped,
     discount: discount ? { ...discount, applied: discountApplied } : null,
     warning: warnings.length ? warnings.join(" ") : undefined });
 }
@@ -1544,11 +1599,16 @@ async function updateQuote(req: Request, b: any, ip: string) {
       await db.from("kiosk_quotes").update(upd).eq("quote_id", qnum); } }
   await audit("update-quote", `update:${ip}`, { quoteNumber: qnum,
     discount: discount ? { ...discount, applied: discountApplied } : null });
-  let emailed = false;
-  if (b.wantEmail && email)
-    emailed = await emailQuote(email, clean(b.name, 120), qnum, items,
-      "Updated quote. Tax is calculated at the counter.", discount, discountApplied, address);
-  return json(req, { quoteNumber: qnum, emailed, unmapped,
+  const [emailed, staffEmailed] = await Promise.all([
+    b.wantEmail && email ? emailQuote(email, clean(b.name, 120), qnum, items,
+      "Updated quote. Tax is calculated at the counter.", discount, discountApplied, address)
+      : Promise.resolve(false),
+    emailStaffQuote("updated", qnum,
+      { name: clean(b.name, 120) || row?.customer_name || "Customer", phone, email,
+        mode: row?.mode || "shop", notes },
+      items, discount, discountApplied, address, unmapped),
+  ]);
+  return json(req, { quoteNumber: qnum, emailed, staffEmailed, unmapped,
     discount: discount ? { ...discount, applied: discountApplied } : null,
     warning: [discountWarning || (discount && discountApplied <= 0
       ? "Staff discount did not apply in Lightspeed — please ask at the counter to add it." : ""),
@@ -1697,7 +1757,7 @@ Deno.serve(async (req) => {
       case "health": return json(req, { ok: true, lightspeedConfigured: !!(LS_CLIENT_ID && LS_CLIENT_SECRET),
         dbKeySource: SERVICE_KEY_SOURCE, dbConfigured: !!(SUPABASE_URL && SERVICE_KEY),
         ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
-        ipFix: "2026-12-18f", ipAllowed: ipAllowed(req),
+        ipFix: "2026-12-18g", staffQuoteEmail: STAFF_QUOTE_EMAIL, ipAllowed: ipAllowed(req),
         staffDeviceUnlock: true,
         registerSource: LS_REGISTER_ID ? "env" : cachedRegisterId ? "discovered" : "auto-discover" });
       case "gate-check": {
@@ -1711,7 +1771,7 @@ Deno.serve(async (req) => {
           allowed: ipOk || deviceAllowed,
           ipAllowed: ipOk, deviceAllowed,
           ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
-          ipFix: "2026-12-18f", staffDeviceUnlock: true });
+          ipFix: "2026-12-18g", staffQuoteEmail: STAFF_QUOTE_EMAIL, staffDeviceUnlock: true });
       }
       case "registry-search": {
         const code = clean(b.code, 20);
