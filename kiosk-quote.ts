@@ -60,8 +60,15 @@ const LS_REDIRECT_URI = env("LIGHTSPEED_REDIRECT_URI") ||
 const RESEND_API_KEY = env("RESEND_API_KEY");
 const QUOTE_FROM = env("QUOTE_EMAIL_FROM") || "Baby Central <quotes@mystrollers.com>";
 const STAFF_PIN_SHA256 = env("STAFF_PIN_SHA256"); // hex sha256 of staff PIN, never the PIN itself
-const ALLOWED_ORIGINS = (env("ALLOWED_ORIGINS") ||
-  "https://mystrollers.github.io,https://app.mystrollers.com").split(",").map((s) => s.trim());
+// Built-in origins always allowed (order.mystrollers.com added Dec 18,
+// 2026 when the short ordering domain went live — without it CORS
+// blocks every backend call from that page); ALLOWED_ORIGINS env adds
+// more, it cannot remove the built-ins.
+const ALLOWED_ORIGINS = [...new Set([
+  "https://mystrollers.github.io", "https://app.mystrollers.com",
+  "https://order.mystrollers.com",
+  ...env("ALLOWED_ORIGINS").split(",").map((s) => s.trim()).filter(Boolean),
+])];
 // Store-only IP allowlist (Mike Dec 17, 2026: "restrict to store internet
 // only"). KIOSK_ALLOWED_IPS = comma list of IPs/CIDR (IPv4 and/or IPv6);
 // Unset/empty = OPEN, so ordering is not locked before Mike supplies the
@@ -86,11 +93,17 @@ const KIOSK_ALLOWED_IPS = new Set(
 // often connect over IPv6 with a rotating privacy host address, so an
 // exact IPv6 match fails even in the store. Check EVERY forwarded IP
 // (cf-connecting-ip, x-real-ip, all x-forwarded-for hops) and allow if
-// ANY matches; an allowed IPv6 also matches its whole /64 prefix (the
-// store LAN), and allowlist entries may be CIDR (e.g. 71.183.120.29/32
-// or 2a04:...::/64). Note: early x-forwarded-for hops are client-
-// supplied, so this is a soft store gate, not hard security — staff
-// actions still need a PIN.
+// ANY matches; an allowed IPv6 also matches its whole /56 prefix (the
+// store's delegated block — each LAN/SSID gets its own /64 inside it,
+// so /64 alone still blocked Mike in-store Dec 18 midday), and
+// allowlist entries may be CIDR (e.g. 71.183.120.29/32 or
+// 2a04:...::/64) to narrow/widen explicitly. Note: the Supabase/
+// Cloudflare gateway strips spoofed forwarding headers (verified
+// Dec 18), so cf-connecting-ip is the real egress IP; this is a soft
+// store gate, not hard security — staff actions still need a PIN.
+// If the ISP rotates the delegated prefix itself, no widening helps:
+// open GET ?action=ip-check on store Wi-Fi to see the egress IP the
+// backend sees, then update the KIOSK_ALLOWED_IPS secret.
 function expandIpv6(ip: string): number[] | null {
   let s = normalizeIp(ip);
   if (!s.includes(":")) return null;
@@ -116,7 +129,7 @@ function ipMatchesAllowed(ip: string, allowed: string): boolean {
   if (cand === want) return true;
   const c6 = expandIpv6(cand), w6 = expandIpv6(want);
   if (c6 && w6) {
-    const bits = bitsRaw === undefined ? 64 : Number(bitsRaw); // default /64 for IPv6
+    const bits = bitsRaw === undefined ? 56 : Number(bitsRaw); // default /56 for IPv6 (delegated block)
     if (!(bits >= 0 && bits <= 128)) return false;
     for (let i = 0; i < 8; i++) {
       const take = Math.min(16, Math.max(0, bits - i * 16));
@@ -1578,6 +1591,16 @@ Deno.serve(async (req) => {
         return new Response("Lightspeed is connected. You can close this page." + found,
           { headers: { "Content-Type": "text/plain" } });
       }
+      if (action === "ip-check") {
+        // Diagnostic (Dec 18, 2026): shows the caller their OWN egress
+        // IP as the backend sees it + whether the store lock allows
+        // it, so Mike can open this on store Wi-Fi and we can fix the
+        // KIOSK_ALLOWED_IPS secret with the real value. Reveals
+        // nothing about the allowlist itself.
+        return json(req, { ok: true, ip, ips: clientIps(req),
+          ipAllowed: ipAllowed(req),
+          ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0 });
+      }
       return json(req, { ok: true, service: "kiosk-quote" });
     }
     const b = await req.json().catch(() => ({}));
@@ -1585,13 +1608,15 @@ Deno.serve(async (req) => {
     // once KIOSK_ALLOWED_IPS is set. Unknown action also blocked (no
     // information leak about which actions exist from outside).
     if (b.action !== "health" && !ipAllowed(req)) {
-      console.error("kiosk-quote ip-blocked action=" + clean(b.action, 40), "ip=" + ip);
+      console.error("kiosk-quote ip-blocked action=" + clean(b.action, 40),
+        "ip=" + ip, "ips=" + clientIps(req).join(","));
       return fail(req, STORE_ONLY, 403);
     }
     switch (b.action) {
       case "health": return json(req, { ok: true, lightspeedConfigured: !!(LS_CLIENT_ID && LS_CLIENT_SECRET),
         dbKeySource: SERVICE_KEY_SOURCE, dbConfigured: !!(SUPABASE_URL && SERVICE_KEY),
         ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
+        ipFix: "2026-12-18b", ipAllowed: ipAllowed(req),
         registerSource: LS_REGISTER_ID ? "env" : cachedRegisterId ? "discovered" : "auto-discover" });
       case "registry-search": {
         const code = clean(b.code, 20);
