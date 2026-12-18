@@ -1697,11 +1697,12 @@ Deno.serve(async (req) => {
       case "health": return json(req, { ok: true, lightspeedConfigured: !!(LS_CLIENT_ID && LS_CLIENT_SECRET),
         dbKeySource: SERVICE_KEY_SOURCE, dbConfigured: !!(SUPABASE_URL && SERVICE_KEY),
         ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
-        ipFix: "2026-12-18d", ipAllowed: ipAllowed(req),
+        ipFix: "2026-12-18e", ipAllowed: ipAllowed(req),
         staffDeviceUnlock: true,
         registerSource: LS_REGISTER_ID ? "env" : cachedRegisterId ? "discovered" : "auto-discover" });
       case "gate-check": {
-        // PIN gate before page load (Mike Dec 18, 2026): exempt from
+        // Shop PIN gate (Mike Dec 18, 2026): start page loads first,
+        // PIN asked on Shop tap. Exempt from
         // the lock so the page can ask. Reveals only booleans about
         // the caller: store IP, valid staff device token, allowed.
         const deviceAllowed = await deviceTokenAllowed(b.deviceToken);
@@ -1710,7 +1711,7 @@ Deno.serve(async (req) => {
           allowed: ipOk || deviceAllowed,
           ipAllowed: ipOk, deviceAllowed,
           ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
-          ipFix: "2026-12-18d", staffDeviceUnlock: true });
+          ipFix: "2026-12-18e", staffDeviceUnlock: true });
       }
       case "registry-search": {
         const code = clean(b.code, 20);
