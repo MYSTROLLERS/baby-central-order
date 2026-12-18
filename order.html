@@ -22,8 +22,8 @@ header img{height:64px}header h1{font-size:34px}header p{color:#567;font-size:19
 label{display:block;font-size:20px;font-weight:700;margin:20px 0 8px}
 input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number]{width:100%;font-size:26px;padding:16px;border:3px solid #c9dcee;border-radius:16px}
 /* Shop PIN gate (Mike Dec 18 2026): the start page loads first.
-   PIN is asked only when Shop / Order Items is tapped, and only if
-   this device is not on store internet / not already unlocked. */
+   PIN is asked EVERY time Shop / Order Items is tapped — even on
+   store internet and even on an already-unlocked staff phone. */
 body.gate-locked header,body.gate-locked .view,body.gate-locked .overlay{display:none!important}
 #gate{display:none;min-height:100dvh;align-items:center;justify-content:center;padding:24px}
 body.gate-locked #gate{display:flex}
@@ -226,7 +226,7 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 }
 @media(min-width:1100px){.choices{grid-template-columns:1fr 1fr 1fr;max-width:1500px}.choice .t{font-size:34px}}
 </style></head><body>
-<section id="gate" aria-label="Staff PIN required"><div class="gatecard"><button class="back" onclick="cancelGate()">&larr; Back</button><img src="logo.png" alt="Baby Central"><h1>Staff PIN</h1><p id="gate-msg">Checking this device…</p><div id="gate-pin-box" style="display:none"><p>Enter your staff PIN to open Shop / Order Items on this phone. You only do this one time on this phone.</p><div class="chips" id="gate-staff"></div><label>Your PIN</label><input id="gate-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="if(event.key==='Enter')submitGatePin()"><div id="gateerr"></div><button class="big" id="gate-unlock" onclick="submitGatePin()">Open Ordering</button></div><button class="devicebtn" id="gate-retry" style="display:none" onclick="tapShop()">Try checking again</button></div></section>
+<section id="gate" aria-label="Staff PIN required"><div class="gatecard"><button class="back" onclick="cancelGate()">&larr; Back</button><img src="logo.png" alt="Baby Central"><h1>Staff PIN</h1><p id="gate-msg"></p><div id="gate-pin-box"><p>Enter your staff PIN to open Shop / Order Items. The PIN is asked every time you tap Shop.</p><div class="chips" id="gate-staff"></div><label>Your PIN</label><input id="gate-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="if(event.key==='Enter')submitGatePin()"><div id="gateerr"></div><button class="big" id="gate-unlock" onclick="submitGatePin()">Open Ordering</button></div></div></section>
 <header><img src="logo.png" alt="Baby Central"><div><h1>Order in Store</h1><p>Pick your items, pay at the counter</p></div>
 <button class="house" onclick="resetAll()" aria-label="Home">&#127968;</button></header>
 
@@ -488,7 +488,7 @@ function closeDeviceUnlock(){
 function lockDevice(){
   try{localStorage.removeItem(DEVICE_KEY)}catch(e){}
   updateDeviceBtn();closeDeviceUnlock();
-  gatePassed=false;shopPending=false;
+  shopPending=false;
   document.body.classList.remove('gate-locked');show('start');
 }
 async function submitDeviceUnlock(){
@@ -516,12 +516,14 @@ async function submitDeviceUnlock(){
   }finally{$('device-unlock').disabled=false;$('device-unlock').textContent='Unlock This Phone'}
 }
 // Shop PIN gate (Mike Dec 18, 2026): the start page loads first.
-// Tapping Shop / Order Items checks store IP / unlocked staff device:
-// allowed goes straight into the shop, otherwise the PIN card shows
-// at that point. Correct PIN unlocks this phone (180 days) and opens
-// the shop. Back returns to the start page. Catalog loads only after
-// the gate passes; a saved cart resumes when the shop opens.
-let gatePassed=false,gateEmployeeId='',catalogLoaded=false,shopPending=false;
+// EVERY tap on Shop / Order Items shows the PIN card — even on store
+// internet and even on an already-unlocked staff phone (no gate-check
+// bypass, no remembered pass). Correct PIN also refreshes this
+// phone's device token (180 days, bypasses only the store-IP lock
+// for backend calls) and opens the shop. Back returns to the start
+// page; tapping Shop again asks the PIN again. Catalog loads only
+// after a correct PIN; a saved cart resumes when the shop opens.
+let gateEmployeeId='',catalogLoaded=false,shopPending=false;
 async function rawApi(action,body){
   const dev=getDevice();
   const r=await fetch(CFG.apiBase,{method:'POST',
@@ -536,7 +538,6 @@ function enterShop(){
   if(restoreCart()){render();show('shop')}else startShop();
 }
 function passGate(){
-  gatePassed=true;
   document.body.classList.remove('gate-locked');
   updateDeviceBtn();
   if(!catalogLoaded){catalogLoaded=true;loadCatalog()}
@@ -544,41 +545,19 @@ function passGate(){
   if(shopPending){shopPending=false;enterShop()}
 }
 function cancelGate(){
-  shopPending=false;$('gate-pin').value='';gateEmployeeId='';
+  shopPending=false;$('gate-pin').value='';gateEmployeeId='';$('gate-staff').innerHTML='';
   document.body.classList.remove('gate-locked');show('start');
 }
-async function tapShop(){
-  if(gatePassed){enterShop();return}
-  shopPending=true;
+function tapShop(){
+  // PIN every Shop tap, no exceptions (Mike Dec 18, 2026): store
+  // internet and an unlocked staff phone do NOT skip the PIN.
+  shopPending=true;gateEmployeeId='';
+  $('gate-staff').innerHTML='';$('gate-pin').value='';
+  $('gateerr').innerHTML='';$('gate-msg').textContent='';
+  $('gate-pin-box').style.display='block';
   document.body.classList.add('gate-locked');
-  $('gateerr').innerHTML='';$('gate-retry').style.display='none';
-  $('gate-pin-box').style.display='none';
-  $('gate-msg').textContent='Checking this device…';
   armIdle();
-  try{
-    const d=await rawApi('gate-check',{});
-    if(!shopPending)return;
-    if(d.allowed){passGate();return}
-    if(getDevice()){try{localStorage.removeItem(DEVICE_KEY)}catch(e){}updateDeviceBtn()}
-    $('gate-msg').textContent='';
-    $('gate-pin-box').style.display='block';
-    setTimeout(()=>$('gate-pin').focus(),50);
-  }catch(e){
-    if(!shopPending)return;
-    $('gate-msg').textContent='We could not check this device. Enter your staff PIN, or try checking again.';
-    $('gate-pin-box').style.display='block';
-    $('gate-retry').style.display='block';
-  }
-}
-// Silent pre-check at boot: store kiosk / unlocked phone passes in the
-// background so tapping Shop opens straight in. Never shows the PIN
-// card and never moves the customer off the start page.
-async function precheckGate(){
-  try{
-    const d=await rawApi('gate-check',{});
-    if(d.allowed){passGate();return}
-    if(getDevice()){try{localStorage.removeItem(DEVICE_KEY)}catch(e){}updateDeviceBtn()}
-  }catch(e){}
+  setTimeout(()=>$('gate-pin').focus(),50);
 }
 async function submitGatePin(){
   const pin=$('gate-pin').value.trim();$('gateerr').innerHTML='';
@@ -627,7 +606,7 @@ async function api(action,body,retried){
 function show(v){document.querySelectorAll('.view').forEach(e=>e.classList.remove('on'));$('v-'+v).classList.add('on');window.scrollTo(0,0);armIdle()}
 function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(resetAll,(CFG.idleResetSeconds||180)*1000)}
 ['pointerdown','keydown'].forEach(e=>addEventListener(e,armIdle,{passive:true}));
-function resetAll(){shopPending=false;document.body.classList.remove('gate-locked');$('gate-pin').value='';orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
+function resetAll(){shopPending=false;gateEmployeeId='';$('gate-staff').innerHTML='';document.body.classList.remove('gate-locked');$('gate-pin').value='';orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
   ['cname','cphone','cemail','cstreet','capt','ccity','cstate','czip','cnote','qphone','qnum','regfirst','reglast','regcode'].forEach(i=>$(i).value='');
   $('want-email').checked=$('want-text').checked=false;
   $('regbanner').style.display=$('quotebanner').style.display='none';
@@ -968,6 +947,5 @@ async function submitOrder(){
 }
 $('cust-query').addEventListener('input',queueCustomerSearch);
 updateDeviceBtn();
-precheckGate();
 armIdle();
 </script></body></html>
