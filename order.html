@@ -21,6 +21,16 @@ header img{height:64px}header h1{font-size:34px}header p{color:#567;font-size:19
 .form h2{font-size:34px;margin-bottom:10px}.form p{font-size:21px;color:#456;line-height:1.4}
 label{display:block;font-size:20px;font-weight:700;margin:20px 0 8px}
 input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number]{width:100%;font-size:26px;padding:16px;border:3px solid #c9dcee;border-radius:16px}
+/* PIN gate (Mike Dec 18 2026): ordering page must not load/show
+   until store IP or unlocked staff device is confirmed. Body starts
+   locked in markup, so there is no flash of the ordering page. */
+body.gate-locked header,body.gate-locked .view,body.gate-locked .overlay{display:none!important}
+#gate{display:none;min-height:100dvh;align-items:center;justify-content:center;padding:24px}
+body.gate-locked #gate{display:flex}
+#gate .gatecard{width:100%;max-width:560px;background:#fff;border-radius:28px;padding:36px;box-shadow:0 12px 36px rgba(0,0,0,.10);text-align:center}
+#gate img{height:72px;max-width:100%;object-fit:contain}
+#gate h1{font-size:36px;margin:14px 0 8px}#gate p{font-size:21px;color:#456;line-height:1.4}
+#gate label{text-align:left}#gate input{text-align:center;letter-spacing:6px}
 .devicebtn{display:block;margin:26px auto 0;background:none;border:none;font-size:19px;font-weight:700;color:#7a93a8;cursor:pointer;padding:12px;text-decoration:underline}
 .staffbtn{width:100%;margin-top:16px;background:#fff;border:3px dashed #bcd8f0;border-radius:16px;padding:16px;font-size:21px;font-weight:800;color:#2a7ab8;cursor:pointer}
 .custsearchbig{width:100%;margin-top:18px;background:#2a7ab8;color:#fff;border:none;border-radius:20px;padding:22px;font-size:27px;font-weight:900;cursor:pointer;line-height:1.25;text-align:center}
@@ -215,11 +225,12 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
  .vopt img{height:90px}
 }
 @media(min-width:1100px){.choices{grid-template-columns:1fr 1fr 1fr;max-width:1500px}.choice .t{font-size:34px}}
-</style></head><body>
+</style></head><body class="gate-locked">
+<section id="gate" aria-label="Staff PIN required"><div class="gatecard"><img src="logo.png" alt="Baby Central"><h1>Staff PIN</h1><p id="gate-msg">Checking this device…</p><div id="gate-pin-box" style="display:none"><p>Enter your staff PIN to open ordering on this phone. You only do this one time on this phone.</p><div class="chips" id="gate-staff"></div><label>Your PIN</label><input id="gate-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="if(event.key==='Enter')submitGatePin()"><div id="gateerr"></div><button class="big" id="gate-unlock" onclick="submitGatePin()">Open Ordering</button></div><button class="devicebtn" id="gate-retry" style="display:none" onclick="checkGate()">Try checking again</button></div></section>
 <header><img src="logo.png" alt="Baby Central"><div><h1>Order in Store</h1><p>Pick your items, pay at the counter</p></div>
 <button class="house" onclick="resetAll()" aria-label="Home">&#127968;</button></header>
 
-<section id="v-start" class="view on"><div class="choices">
+<section id="v-start" class="view"><div class="choices">
 <button class="choice c1" onclick="startShop()"><span class="t">&#128722; Shop / Order Items</span><span class="d">Search our store, add items, send your order to the counter and pay there.</span></button>
 <button class="choice c2" onclick="show('regsearch')"><span class="t">&#127873; Buy From a Registry</span><span class="d">Find a baby registry, pick a gift, pay at the counter. We mark it purchased.</span></button>
 <button class="choice c3" onclick="show('quotesearch')"><span class="t">&#128269; Find My Quote</span><span class="d">Already have a quote? See it, add more items, then pay at the counter.</span></button>
@@ -477,6 +488,10 @@ function closeDeviceUnlock(){
 function lockDevice(){
   try{localStorage.removeItem(DEVICE_KEY)}catch(e){}
   updateDeviceBtn();closeDeviceUnlock();
+  gatePassed=false;document.body.classList.add('gate-locked');
+  $('gate-pin-box').style.display='block';$('gate-msg').textContent='';
+  $('gate-retry').style.display='none';
+  setTimeout(()=>$('gate-pin').focus(),50);
 }
 async function submitDeviceUnlock(){
   const pin=$('device-pin').value.trim();$('deviceerr').innerHTML='';
@@ -501,6 +516,67 @@ async function submitDeviceUnlock(){
     if(!$('device-staff').innerHTML)$('device-pin').value='';
   }finally{$('device-unlock').disabled=false;$('device-unlock').textContent='Unlock This Phone'}
 }
+// PIN gate before load (Mike Dec 18, 2026): the ordering page itself
+// must not show until the backend confirms store IP or a valid staff
+// device token. Catalog + saved cart load only after the gate passes.
+// If the check cannot reach the backend, stay locked (fail closed)
+// with the PIN box + a retry — never flash the ordering page.
+let gatePassed=false,gateEmployeeId='',catalogLoaded=false;
+async function rawApi(action,body){
+  const dev=getDevice();
+  const r=await fetch(CFG.apiBase,{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action,...body,deviceToken:dev?dev.token:undefined}),
+    signal:AbortSignal.timeout(20000)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||d.error)throw new Error(d.error||'Something went wrong. Please ask us at the counter.');
+  return d;
+}
+function passGate(){
+  if(gatePassed)return;gatePassed=true;
+  document.body.classList.remove('gate-locked');
+  updateDeviceBtn();
+  if(restoreCart())show('shop');else show('start');
+  if(!catalogLoaded){catalogLoaded=true;loadCatalog()}
+  armIdle();
+}
+async function checkGate(){
+  $('gateerr').innerHTML='';$('gate-retry').style.display='none';
+  $('gate-msg').textContent='Checking this device…';
+  try{
+    const d=await rawApi('gate-check',{});
+    if(d.allowed){passGate();return}
+    if(getDevice()){try{localStorage.removeItem(DEVICE_KEY)}catch(e){}updateDeviceBtn()}
+    $('gate-msg').textContent='';
+    $('gate-pin-box').style.display='block';
+    setTimeout(()=>$('gate-pin').focus(),50);
+  }catch(e){
+    $('gate-msg').textContent='We could not check this device. Enter your staff PIN, or try checking again.';
+    $('gate-pin-box').style.display='block';
+    $('gate-retry').style.display='block';
+  }
+}
+async function submitGatePin(){
+  const pin=$('gate-pin').value.trim();$('gateerr').innerHTML='';
+  if(!pin){$('gateerr').innerHTML='<div class="err">Staff: enter your PIN.</div>';return}
+  $('gate-unlock').disabled=true;$('gate-unlock').textContent='Checking PIN…';
+  try{
+    const d=await rawApi('staff-device-unlock',
+      {pin,employeeId:gateEmployeeId||undefined});
+    if(d.needName){
+      $('gate-staff').innerHTML='<label style="width:100%">Two workers use that PIN — tap your name:</label>'
+        +d.choices.map(c=>`<button class="chip" onclick="gateEmployeeId='${c.employeeId}';submitGatePin()">${esc(c.name)}</button>`).join('');
+      return;
+    }
+    try{localStorage.setItem(DEVICE_KEY,JSON.stringify(
+      {token:d.deviceToken,employeeName:d.employeeName,expiresAt:d.expiresAt}))}catch(e){}
+    $('gate-pin').value='';gateEmployeeId='';
+    passGate();
+  }catch(e){
+    $('gateerr').innerHTML=`<div class="err">${esc(e.message)}</div>`;
+    if(!$('gate-staff').innerHTML)$('gate-pin').value='';
+  }finally{$('gate-unlock').disabled=false;$('gate-unlock').textContent='Open Ordering'}
+}
 async function api(action,body,retried){
   if(!CFG.apiBase) throw new Error('Ordering is not connected yet. Please ask us at the counter.');
   const dev=getDevice();
@@ -524,7 +600,7 @@ async function api(action,body,retried){
   return d;
 }
 function show(v){document.querySelectorAll('.view').forEach(e=>e.classList.remove('on'));$('v-'+v).classList.add('on');window.scrollTo(0,0);armIdle()}
-function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(resetAll,(CFG.idleResetSeconds||180)*1000)}
+function armIdle(){if(!gatePassed)return;clearTimeout(idleTimer);idleTimer=setTimeout(resetAll,(CFG.idleResetSeconds||180)*1000)}
 ['pointerdown','keydown'].forEach(e=>addEventListener(e,armIdle,{passive:true}));
 function resetAll(){orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
   ['cname','cphone','cemail','cstreet','capt','ccity','cstate','czip','cnote','qphone','qnum','regfirst','reglast','regcode'].forEach(i=>$(i).value='');
@@ -867,6 +943,5 @@ async function submitOrder(){
 }
 $('cust-query').addEventListener('input',queueCustomerSearch);
 updateDeviceBtn();
-if(restoreCart())show('shop');
-loadCatalog();armIdle();
+checkGate();
 </script></body></html>

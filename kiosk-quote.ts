@@ -1686,7 +1686,8 @@ Deno.serve(async (req) => {
     // or a valid staff device token (PIN entered once on that phone,
     // Mike Dec 18, 2026; see staffDeviceUnlock). Unknown action also
     // blocked (no information leak about which actions exist).
-    if (b.action !== "health" && b.action !== "staff-device-unlock" &&
+    if (b.action !== "health" && b.action !== "gate-check" &&
+        b.action !== "staff-device-unlock" &&
         !ipAllowed(req) && !(await deviceTokenAllowed(b.deviceToken))) {
       console.error("kiosk-quote ip-blocked action=" + clean(b.action, 40),
         "ip=" + ip, "ips=" + clientIps(req).join(","));
@@ -1696,9 +1697,21 @@ Deno.serve(async (req) => {
       case "health": return json(req, { ok: true, lightspeedConfigured: !!(LS_CLIENT_ID && LS_CLIENT_SECRET),
         dbKeySource: SERVICE_KEY_SOURCE, dbConfigured: !!(SUPABASE_URL && SERVICE_KEY),
         ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
-        ipFix: "2026-12-18c", ipAllowed: ipAllowed(req),
+        ipFix: "2026-12-18d", ipAllowed: ipAllowed(req),
         staffDeviceUnlock: true,
         registerSource: LS_REGISTER_ID ? "env" : cachedRegisterId ? "discovered" : "auto-discover" });
+      case "gate-check": {
+        // PIN gate before page load (Mike Dec 18, 2026): exempt from
+        // the lock so the page can ask. Reveals only booleans about
+        // the caller: store IP, valid staff device token, allowed.
+        const deviceAllowed = await deviceTokenAllowed(b.deviceToken);
+        const ipOk = ipAllowed(req);
+        return json(req, { ok: true,
+          allowed: ipOk || deviceAllowed,
+          ipAllowed: ipOk, deviceAllowed,
+          ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
+          ipFix: "2026-12-18d", staffDeviceUnlock: true });
+      }
       case "registry-search": {
         const code = clean(b.code, 20);
         if (code) {
