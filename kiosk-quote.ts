@@ -5,6 +5,9 @@
 //   health | create-quote | find-quote | update-quote |
 //   registry-search | registry-get | staff-confirm-purchased |
 //   staff-list | staff-pin-setup | staff-pin-active |
+//   staff-device-unlock (worker PIN once -> device token, bypasses
+//   the store-IP lock on that phone; discount/customer search still
+//   need their own PIN entry every time) |
 //   staff-discount-approve (worker PIN -> one-time discount token) |
 //   staff-customer-unlock/search/select (PIN-gated customer lookup)
 // GET ?action=oauth-start / oauth-callback  (Mike authorizes Lightspeed once)
@@ -74,7 +77,10 @@ const ALLOWED_ORIGINS = [...new Set([
 // Unset/empty = OPEN, so ordering is not locked before Mike supplies the
 // store public IP. When set, enforced on every customer/staff action
 // (create/update/find-quote, registry-search/get, product-variants,
-// staff-discount-approve, staff-confirm-purchased). Health stays open
+// staff-discount-approve, staff-confirm-purchased), unless the call
+// carries a valid staff device token (PIN once per phone, Dec 18
+// 2026 — staff phones on cellular/Private Relay never match the
+// store IPs). Health stays open
 // (reports only ipRestrictionConfigured boolean, never the IPs) so the
 // lock can be verified; oauth-start/callback stay open so Mike can
 // reconnect Lightspeed from anywhere (state + Lightspeed login still
@@ -1023,6 +1029,77 @@ const needName = (req: Request, choices: StaffMember[]) => json(req, {
   needName: true, choices,
   message: "Two workers use that PIN. Tap your name to continue." });
 
+// ---------- staff device unlock (Mike Dec 18, 2026) ----------
+// Problem: staff phones in the store often reach the backend over
+// cellular / Private Relay, not store Wi-Fi, so the store-IP lock
+// blocks ordering even standing in the store, and a website cannot
+// see a MAC address or IMEI. Fix Mike picked: enter the existing
+// per-worker PIN once on that phone; backend issues a long-lived
+// device token the page stores on the device and sends with every
+// call. A valid token bypasses ONLY the IP lock — discount and
+// customer search still ask for a PIN every time, exactly as
+// before. Token is 32 random bytes; only its SHA-256 is stored
+// (provider device-unlock:<hash> in kiosk_oauth_tokens, same table
+// as the other short-lived tokens, so no SQL migration). The token
+// is tied to the PIN that issued it: change/reset that worker's PIN
+// (or the shared PIN), disable the worker, or archive them in
+// Lightspeed, and existing device tokens stop working. 180 days,
+// then staff enter the PIN once again. Revoke one phone early by
+// deleting its device-unlock: row, or tap "lock" on the page.
+const DEVICE_UNLOCK_DAYS = 180;
+type DeviceAuth = StaffAuth & { pinFingerprint: string; expiresAt: number };
+async function staffDeviceUnlock(req: Request, b: any, ip: string) {
+  if (await rateLimited(`device-unlock-pin:${ip}`, 10))
+    return fail(req, "Too many PIN tries. Please wait or ask at the counter.", 429);
+  const staff = await verifyStaff(b);
+  if (staff && "ambiguous" in staff) return needName(req, staff.ambiguous);
+  if (!staff) {
+    await audit("device-unlock-pin-wrong", `device-unlock-pin:${ip}`,
+      { employeeId: clean(b.employeeId, 20) || undefined });
+    return fail(req, "Wrong PIN. If your PIN is not set up yet, use the shared PIN or set it up on the staff setup page.", 403);
+  }
+  const pinFingerprint = staff.sharedPin ? STAFF_PIN_SHA256
+    : (await staffPinRows()).get(staff.employeeId ?? "")?.pin_hash ?? "";
+  const token = [...crypto.getRandomValues(new Uint8Array(32))]
+    .map((x) => x.toString(16).padStart(2, "0")).join("");
+  const auth: DeviceAuth = { ...staff, pinFingerprint,
+    expiresAt: Date.now() + DEVICE_UNLOCK_DAYS * 24 * 3600_000 };
+  const { error } = await db.from("kiosk_oauth_tokens").upsert({
+    provider: `device-unlock:${await sha256(token)}`,
+    access_token: JSON.stringify(auth),
+    expires_at: new Date(auth.expiresAt).toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+  if (error) { logDbError("device-token-save", error); return fail(req, GENERIC, 500); }
+  await audit("device-unlocked", `device-unlock:${ip}`,
+    { employeeId: staff.employeeId, employeeName: staff.employeeName, sharedPin: staff.sharedPin });
+  return json(req, { ok: true, deviceToken: token,
+    employeeName: staff.employeeName, expiresAt: auth.expiresAt });
+}
+async function deviceTokenAllowed(token: unknown): Promise<boolean> {
+  const t = clean(token, 128);
+  if (t.length < 32) return false;
+  const { data, error } = await db.from("kiosk_oauth_tokens").select("*")
+    .eq("provider", `device-unlock:${await sha256(t)}`).maybeSingle();
+  logDbError("device-token-lookup", error);
+  if (!data || new Date(data.expires_at).getTime() < Date.now()) return false;
+  let auth: DeviceAuth;
+  try { auth = JSON.parse(data.access_token || "{}"); } catch { return false; }
+  if (!auth.pinFingerprint || !(auth.expiresAt > Date.now())) return false;
+  if (auth.sharedPin) return auth.pinFingerprint === STAFF_PIN_SHA256;
+  if (!auth.employeeId) return false;
+  const row = (await staffPinRows()).get(auth.employeeId);
+  if (!row?.pin_hash || row.active === false || row.pin_hash !== auth.pinFingerprint)
+    return false;
+  // Archived / locked-out / other-shop workers drop off staffList;
+  // their device tokens die with them. If Lightspeed is unreachable
+  // the PIN fingerprint above already matched, so do not lock staff
+  // out of ordering over a Lightspeed hiccup.
+  try {
+    return (await staffList()).some((m) => m.employeeId === auth.employeeId);
+  } catch { return true; }
+}
+
 // PIN -> one-time token (15 min), stored server-side only. The kiosk page
 // never holds the PIN after entry and cannot forge a discount: create /
 // update-quote re-verify + consume the token before applying anything.
@@ -1604,10 +1681,13 @@ Deno.serve(async (req) => {
       return json(req, { ok: true, service: "kiosk-quote" });
     }
     const b = await req.json().catch(() => ({}));
-    // Store-only lock: everything except health requires an allowed IP
-    // once KIOSK_ALLOWED_IPS is set. Unknown action also blocked (no
-    // information leak about which actions exist from outside).
-    if (b.action !== "health" && !ipAllowed(req)) {
+    // Store-only lock: everything except health and staff-device-
+    // unlock requires an allowed IP once KIOSK_ALLOWED_IPS is set —
+    // or a valid staff device token (PIN entered once on that phone,
+    // Mike Dec 18, 2026; see staffDeviceUnlock). Unknown action also
+    // blocked (no information leak about which actions exist).
+    if (b.action !== "health" && b.action !== "staff-device-unlock" &&
+        !ipAllowed(req) && !(await deviceTokenAllowed(b.deviceToken))) {
       console.error("kiosk-quote ip-blocked action=" + clean(b.action, 40),
         "ip=" + ip, "ips=" + clientIps(req).join(","));
       return fail(req, STORE_ONLY, 403);
@@ -1616,7 +1696,8 @@ Deno.serve(async (req) => {
       case "health": return json(req, { ok: true, lightspeedConfigured: !!(LS_CLIENT_ID && LS_CLIENT_SECRET),
         dbKeySource: SERVICE_KEY_SOURCE, dbConfigured: !!(SUPABASE_URL && SERVICE_KEY),
         ipRestrictionConfigured: KIOSK_ALLOWED_IPS.size > 0,
-        ipFix: "2026-12-18b", ipAllowed: ipAllowed(req),
+        ipFix: "2026-12-18c", ipAllowed: ipAllowed(req),
+        staffDeviceUnlock: true,
         registerSource: LS_REGISTER_ID ? "env" : cachedRegisterId ? "discovered" : "auto-discover" });
       case "registry-search": {
         const code = clean(b.code, 20);
@@ -1647,6 +1728,7 @@ Deno.serve(async (req) => {
       case "staff-list": return await staffListAction(req);
       case "staff-pin-setup": return await staffPinSetup(req, b, ip);
       case "staff-pin-active": return await staffPinActive(req, b, ip);
+      case "staff-device-unlock": return await staffDeviceUnlock(req, b, ip);
       default: return fail(req, GENERIC, 400);
     }
   } catch (e) {

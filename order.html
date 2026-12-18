@@ -21,6 +21,7 @@ header img{height:64px}header h1{font-size:34px}header p{color:#567;font-size:19
 .form h2{font-size:34px;margin-bottom:10px}.form p{font-size:21px;color:#456;line-height:1.4}
 label{display:block;font-size:20px;font-weight:700;margin:20px 0 8px}
 input[type=text],input[type=tel],input[type=email],input[type=password],input[type=number]{width:100%;font-size:26px;padding:16px;border:3px solid #c9dcee;border-radius:16px}
+.devicebtn{display:block;margin:26px auto 0;background:none;border:none;font-size:19px;font-weight:700;color:#7a93a8;cursor:pointer;padding:12px;text-decoration:underline}
 .staffbtn{width:100%;margin-top:16px;background:#fff;border:3px dashed #bcd8f0;border-radius:16px;padding:16px;font-size:21px;font-weight:800;color:#2a7ab8;cursor:pointer}
 .custsearchbig{width:100%;margin-top:18px;background:#2a7ab8;color:#fff;border:none;border-radius:20px;padding:22px;font-size:27px;font-weight:900;cursor:pointer;line-height:1.25;text-align:center}
 .custsearchbig span{display:block;font-size:18px;font-weight:700;margin-top:5px;color:#dff0ff}
@@ -222,7 +223,9 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <button class="choice c1" onclick="startShop()"><span class="t">&#128722; Shop / Order Items</span><span class="d">Search our store, add items, send your order to the counter and pay there.</span></button>
 <button class="choice c2" onclick="show('regsearch')"><span class="t">&#127873; Buy From a Registry</span><span class="d">Find a baby registry, pick a gift, pay at the counter. We mark it purchased.</span></button>
 <button class="choice c3" onclick="show('quotesearch')"><span class="t">&#128269; Find My Quote</span><span class="d">Already have a quote? See it, add more items, then pay at the counter.</span></button>
-</div></section>
+</div>
+<button class="devicebtn" id="staff-device-btn" onclick="openDeviceUnlock()">Staff? Unlock this phone</button>
+</section>
 
 <section id="v-quotesearch" class="view"><div class="form">
 <button class="back" onclick="show('start')">&larr; Back</button>
@@ -338,12 +341,22 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <div id="custerr"></div>
 </div></div>
 
+<div class="overlay" id="device-overlay"><div class="picker" style="max-width:640px">
+<button class="back" onclick="closeDeviceUnlock()">&larr; Back</button>
+<h2>Staff Phone Unlock</h2><p class="sub">Staff only. This phone is not on the store internet, so ordering is blocked. Enter your PIN (same as Lightspeed) <b>one time</b> and this phone stays unlocked. Discounts and customer search still ask for a PIN every time.</p>
+<div class="chips" id="device-staff"></div>
+<label>Your PIN</label><input id="device-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN">
+<div id="deviceerr"></div>
+<button class="big" id="device-unlock" onclick="submitDeviceUnlock()">Unlock This Phone</button>
+<button class="devicebtn" id="device-lock" style="display:none" onclick="lockDevice()">Lock this phone again</button>
+</div></div>
+
 <script>
 const CFG=window.KIOSK_CONFIG||{};
 let PRODUCTS=[],mode='shop',cat='All',cart={},registry=null,quote=null,idleTimer=null;
 let discount=null,discType='percent',discEmployeeId='',cartOpen=false;
 let custToken='',custEmployeeId='',selectedCustomer=null,custTimer=null,custSeq=0;
-function syncOverlay(){document.body.classList.toggle('overlay-open',$('overlay').classList.contains('on')||$('disc-overlay').classList.contains('on')||$('cust-overlay').classList.contains('on'))}
+function syncOverlay(){document.body.classList.toggle('overlay-open',$('overlay').classList.contains('on')||$('disc-overlay').classList.contains('on')||$('cust-overlay').classList.contains('on')||$('device-overlay').classList.contains('on'))}
 function toggleCart(){cartOpen=!cartOpen;$('cart').classList.toggle('open',cartOpen);$('cartbar-arrow').innerHTML=cartOpen?'&#9660;':'&#9650;';render();armIdle()} // {type,value,token,label} staff-approved
 // Quick-add services from Mike's Lightspeed system (Dec 17 2026). Codes are
 // exact and sent in payload but NOT shown to customers (Mike Dec 17 2026).
@@ -365,7 +378,10 @@ const keyOf=p=>p.cartKey||((p.url||('item:'+p.itemID))+(p.variantId?'#variant='+
 // or staff step away and come back while entering items. Only the cart and
 // shop/registry/quote context are saved, for 30 minutes of inactivity.
 // Customer name/phone/email/address, staff PINs, customer-search and
-// discount tokens are NEVER saved on this shared kiosk. Idle reset, Done,
+// discount tokens are NEVER saved on this shared kiosk. The one
+// deliberate exception is the staff device-unlock token below (Mike
+// Dec 18, 2026): a staff phone keeps it so ordering works off store
+// Wi-Fi; it only bypasses the store-IP lock, never a PIN check. Idle reset, Done,
 // the house button, and a successful send all clear the saved cart.
 const CART_SAVE_KEY='babyCentralKioskCartV1';
 const CART_SAVE_MAX_AGE_MS=30*60*1000;
@@ -427,22 +443,90 @@ function restoreCart(){
   return true;
 }
 addEventListener('pagehide',saveCart);
-async function api(action,body){
+const STORE_ONLY_MSG='This ordering page only works in the store.';
+// Staff device unlock (Mike Dec 18, 2026): staff phones in the store
+// often come in over cellular / Private Relay, so the store-IP lock
+// blocks them. Staff enter their PIN once; the backend token is kept
+// on this device (localStorage, 180 days) and sent with every call.
+// It bypasses only the IP lock. Idle reset / Done / house button do
+// NOT clear it — that is the point. "Lock this phone again" removes it.
+const DEVICE_KEY='babyCentralStaffDeviceV1';
+let deviceEmployeeId='',devicePending=null;
+function getDevice(){
+  try{const d=JSON.parse(localStorage.getItem(DEVICE_KEY)||'null');
+    if(d&&d.token&&d.expiresAt>Date.now())return d}catch(e){}
+  return null;
+}
+function updateDeviceBtn(){
+  const d=getDevice(),btn=$('staff-device-btn');
+  if(btn)btn.textContent=d?`Staff phone unlocked (${d.employeeName||'staff'}) — tap to lock`
+    :'Staff? Unlock this phone';
+  const lock=$('device-lock');if(lock)lock.style.display=d?'block':'none';
+}
+function openDeviceUnlock(){
+  $('deviceerr').innerHTML='';$('device-staff').innerHTML='';deviceEmployeeId='';
+  updateDeviceBtn();
+  $('device-overlay').classList.add('on');syncOverlay();armIdle();
+  setTimeout(()=>$('device-pin').focus(),50);
+}
+function closeDeviceUnlock(){
+  $('device-overlay').classList.remove('on');$('device-pin').value='';syncOverlay();
+  if(devicePending){const p=devicePending;devicePending=null;p.reject(new Error(STORE_ONLY_MSG))}
+  armIdle();
+}
+function lockDevice(){
+  try{localStorage.removeItem(DEVICE_KEY)}catch(e){}
+  updateDeviceBtn();closeDeviceUnlock();
+}
+async function submitDeviceUnlock(){
+  const pin=$('device-pin').value.trim();$('deviceerr').innerHTML='';
+  if(!pin){$('deviceerr').innerHTML='<div class="err">Staff: enter your PIN.</div>';return}
+  $('device-unlock').disabled=true;$('device-unlock').textContent='Checking PIN…';
+  try{
+    const d=await api('staff-device-unlock',{pin,employeeId:deviceEmployeeId||undefined});
+    if(d.needName){
+      $('device-staff').innerHTML='<label style="width:100%">Two workers use that PIN — tap your name:</label>'
+        +d.choices.map(c=>`<button class="chip" onclick="deviceEmployeeId='${c.employeeId}';submitDeviceUnlock()">${esc(c.name)}</button>`).join('');
+      return;
+    }
+    try{localStorage.setItem(DEVICE_KEY,JSON.stringify(
+      {token:d.deviceToken,employeeName:d.employeeName,expiresAt:d.expiresAt}))}catch(e){}
+    $('device-pin').value='';updateDeviceBtn();
+    $('device-overlay').classList.remove('on');syncOverlay();
+    if(devicePending){const p=devicePending;devicePending=null;
+      api(p.action,p.body,true).then(p.resolve,p.reject)}
+    armIdle();
+  }catch(e){
+    $('deviceerr').innerHTML=`<div class="err">${esc(e.message)}</div>`;
+    if(!$('device-staff').innerHTML)$('device-pin').value='';
+  }finally{$('device-unlock').disabled=false;$('device-unlock').textContent='Unlock This Phone'}
+}
+async function api(action,body,retried){
   if(!CFG.apiBase) throw new Error('Ordering is not connected yet. Please ask us at the counter.');
+  const dev=getDevice();
   let r;
   try{r=await fetch(CFG.apiBase,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action,...body}),signal:AbortSignal.timeout(60000)})}
+    body:JSON.stringify({action,...body,deviceToken:dev?dev.token:undefined}),
+    signal:AbortSignal.timeout(60000)})}
   catch(e){throw new Error(action==='create-quote'||action==='update-quote'
     ?'This is taking longer than usual. Please do not tap send again — ask us at the counter to check your quote.'
     :'This is taking longer than usual. Please try again, or ask us at the counter.')}
   const d=await r.json().catch(()=>({}));
+  if((!r.ok||d.error)&&d.error===STORE_ONLY_MSG&&action!=='staff-device-unlock'&&!retried){
+    // Blocked by the store-IP lock: prompt for the staff PIN once,
+    // then retry this exact call so the tap is not lost. Backing out
+    // of the prompt rejects with the original store-only message.
+    if(dev){try{localStorage.removeItem(DEVICE_KEY)}catch(e){}updateDeviceBtn()}
+    return new Promise((resolve,reject)=>{
+      devicePending={action,body,resolve,reject};openDeviceUnlock()});
+  }
   if(!r.ok||d.error) throw new Error(d.error||'Something went wrong. Please ask us at the counter.');
   return d;
 }
 function show(v){document.querySelectorAll('.view').forEach(e=>e.classList.remove('on'));$('v-'+v).classList.add('on');window.scrollTo(0,0);armIdle()}
 function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(resetAll,(CFG.idleResetSeconds||180)*1000)}
 ['pointerdown','keydown'].forEach(e=>addEventListener(e,armIdle,{passive:true}));
-function resetAll(){orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
+function resetAll(){orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
   ['cname','cphone','cemail','cstreet','capt','ccity','cstate','czip','cnote','qphone','qnum','regfirst','reglast','regcode'].forEach(i=>$(i).value='');
   $('want-email').checked=$('want-text').checked=false;
   $('regbanner').style.display=$('quotebanner').style.display='none';
@@ -782,6 +866,7 @@ async function submitOrder(){
   finally{clearTimeout(slowTimer);$('send').disabled=false;$('send').textContent=mode==='quote'?'Send Updated Quote to Counter':'Send Order to Counter'}
 }
 $('cust-query').addEventListener('input',queueCustomerSearch);
+updateDeviceBtn();
 if(restoreCart())show('shop');
 loadCatalog();armIdle();
 </script></body></html>

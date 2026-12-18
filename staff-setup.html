@@ -25,10 +25,16 @@ Each worker must have a <b>different PIN number</b> — the PIN alone tells us w
 <script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(action,body){
+  // Staff device token (PIN once on the ordering page, Dec 18 2026):
+  // lets this phone past the store-IP lock. Same origin storage.
+  let deviceToken;try{const d=JSON.parse(localStorage.getItem('babyCentralStaffDeviceV1')||'null');
+    if(d&&d.token&&d.expiresAt>Date.now())deviceToken=d.token}catch(e){}
   const r=await fetch(window.KIOSK_CONFIG.apiBase,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action,...body})});
+    body:JSON.stringify({action,...body,deviceToken})});
   const d=await r.json().catch(()=>({}));
-  if(!r.ok||d.error)throw new Error(d.error||'Something went wrong.');
+  if(!r.ok||d.error)throw new Error(d.error==='This ordering page only works in the store.'
+    ?'This phone is not unlocked yet. Open the ordering page, tap "Staff? Unlock this phone", enter your PIN once, then come back here.'
+    :(d.error||'Something went wrong.'));
   return d;
 }
 const adminPin=()=>document.getElementById('admin').value;
