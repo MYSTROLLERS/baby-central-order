@@ -567,8 +567,15 @@ function addressError(a: Address, items: any[], fulfillment = ""): string {
 // address required (service line optional: baby gear delivery is free).
 const parseFulfillment = (b: any) =>
   b?.fulfillment === "pickup" ? "pickup" : b?.fulfillment === "delivery" ? "delivery" : "";
-const fulfillmentLabel = (f: string) =>
-  f === "pickup" ? "PICK UP TODAY" : f === "delivery" ? "DELIVERY" : "";
+const fulfillmentLabel = (f: string, freeDelivery = false) =>
+  f === "pickup" ? "PICK UP TODAY"
+  : f === "delivery" ? (freeDelivery ? "DELIVERY — FREE (no charge)" : "DELIVERY") : "";
+// Explicit "Free delivery" choice (Mike Dec 20 2026): no delivery line
+// is added and nothing is charged; it just records the choice on the
+// quote note / emails so staff do not add a $99/$149 charge. It cannot
+// be combined with a paid delivery line.
+const parseFreeDelivery = (b: any, fulfillment: string, items: any[]) =>
+  fulfillment === "delivery" && b?.freeDelivery === true && !hasDeliveryItem(items);
 const addressLine = (a: Address) => addressStarted(a)
   ? [a.street, a.apt, [a.city, a.state].filter(Boolean).join(", "), a.zip].filter(Boolean).join(", ")
   : "";
@@ -1290,7 +1297,7 @@ async function createUncompletedSale(customerID: string, lines: any[],
 
 // ---------- email via Resend ----------
 async function emailQuote(to: string, name: string, quoteNumber: string, items: any[], totalNote: string,
-    discount: Discount | null = null, discountApplied = 0, address: Address = emptyAddress(), fulfillment = "") {
+    discount: Discount | null = null, discountApplied = 0, address: Address = emptyAddress(), fulfillment = "", freeDelivery = false) {
   if (!RESEND_API_KEY || !isEmail(to)) return false;
   const rows = items.map((i) => `<tr><td>${clean(i.name, 140)}</td><td>× ${i.qty}</td></tr>`).join("");
   const r = await fetchTimeout("https://api.resend.com/emails", {
@@ -1302,7 +1309,7 @@ async function emailQuote(to: string, name: string, quoteNumber: string, items: 
       html: `<p>Hi ${clean(name, 80)},</p><p>Here is your Baby Central quote <b>#${quoteNumber}</b>:</p>
         <table>${rows}</table>
         ${discount && discountApplied > 0 ? `<p>Staff discount (${discountLabel(discount)}): -$${discountApplied.toFixed(2)}</p>` : ""}
-        ${fulfillment ? `<p><b>${fulfillment === "pickup" ? "Pick up today at Baby Central." : "Delivery."}</b></p>` : ""}
+        ${fulfillment ? `<p><b>${fulfillment === "pickup" ? "Pick up today at Baby Central." : freeDelivery ? "Free delivery." : "Delivery."}</b></p>` : ""}
         ${fulfillment !== "pickup" && addressLine(address) ? `<p>Delivery address: ${clean(addressLine(address), 300)}</p>` : ""}
         <p>${totalNote}</p>
         <p>Pay at the counter — give your name or quote number.<br>
@@ -1324,7 +1331,7 @@ const escHtml = (v: unknown) => clean(String(v ?? ""), 500)
 async function emailStaffQuote(kind: "new" | "updated", quoteNumber: string,
     customer: { name: string; phone: string; email?: string; mode?: string; notes?: string },
     items: any[], discount: Discount | null = null, discountApplied = 0,
-    address: Address = emptyAddress(), unmapped: string[] = [], fulfillment = "") {
+    address: Address = emptyAddress(), unmapped: string[] = [], fulfillment = "", freeDelivery = false) {
   if (!RESEND_API_KEY || !isEmail(STAFF_QUOTE_EMAIL)) {
     console.error("kiosk-quote staff email skipped: Resend or STAFF_QUOTE_EMAIL not configured");
     return false;
@@ -1347,7 +1354,7 @@ async function emailStaffQuote(kind: "new" | "updated", quoteNumber: string,
           `${customer.mode ? `<br>Type: ${escHtml(customer.mode)}` : ""}</p>
           <table>${rows}</table>
           ${discount && discountApplied > 0 ? `<p>Staff discount (${escHtml(discountLabel(discount))}): -$${discountApplied.toFixed(2)}</p>` : ""}
-          ${fulfillment ? `<p><b>${escHtml(fulfillmentLabel(fulfillment))}</b></p>` : ""}
+          ${fulfillment ? `<p><b>${escHtml(fulfillmentLabel(fulfillment, freeDelivery))}</b></p>` : ""}
           ${fulfillment !== "pickup" && addressLine(address) ? `<p>Delivery address: ${escHtml(addressLine(address))}</p>` : ""}
           ${customer.notes ? `<p>Notes: ${escHtml(customer.notes)}</p>` : ""}
           ${unmapped.length ? `<p><b>Ask at counter about:</b> ${escHtml(unmapped.join(", "))}</p>` : ""}
@@ -1382,6 +1389,9 @@ async function createQuote(req: Request, b: any, ip: string) {
   if (!name || phone.length !== 10 || !items.length) return fail(req, "Please enter your name, cell phone, and at least one item.");
   const fulfillment = parseFulfillment(b);
   if (!fulfillment) return fail(req, "Please choose Pick up today or Delivery.");
+  if (b?.freeDelivery === true && hasDeliveryItem(items))
+    return fail(req, "Please choose only one delivery option.");
+  const freeDelivery = parseFreeDelivery(b, fulfillment, items);
   const address = fulfillment === "pickup" ? emptyAddress() : parseAddress(b.address);
   const addrErr = addressError(address, items, fulfillment);
   if (addrErr) return fail(req, addrErr);
@@ -1401,7 +1411,7 @@ async function createQuote(req: Request, b: any, ip: string) {
     // Record pending registry purchase for staff-confirm step.
     b._registry = reg;
   }
-  notes += ` · ${fulfillmentLabel(fulfillment)}`;
+  notes += ` · ${fulfillmentLabel(fulfillment, freeDelivery)}`;
   if (fulfillment === "delivery" && addressLine(address)) notes += ` · Delivery address: ${addressLine(address)}`;
   if (b.wantText) notes += " · Text quote via Ikeono";
   if (b.note) notes += ` · ${clean(b.note, 200)}`;
@@ -1478,10 +1488,10 @@ async function createQuote(req: Request, b: any, ip: string) {
   const [emailed, staffEmailed] = await Promise.all([
     b.wantEmail ? emailQuote(email, name, quoteNumber, items,
       "Tax is calculated at the counter. Baby gear delivered & assembled FREE; furniture delivery & assembly $149.",
-      discount, discountApplied, address, fulfillment) : Promise.resolve(false),
+      discount, discountApplied, address, fulfillment, freeDelivery) : Promise.resolve(false),
     emailStaffQuote("new", quoteNumber,
       { name, phone, email, mode: b.mode || "shop", notes },
-      items, discount, discountApplied, address, unmapped, fulfillment),
+      items, discount, discountApplied, address, unmapped, fulfillment, freeDelivery),
   ]);
   const warnings = [
     !addressSaved ? "Delivery address is on your quote — staff: please check it on the customer record at the counter." : "",
@@ -1584,6 +1594,9 @@ async function updateQuote(req: Request, b: any, ip: string) {
     city: row.address_city, state: row.address_state, zip: row.address_zip }) : emptyAddress();
   const fulfillment = parseFulfillment(b);
   if (!fulfillment) return fail(req, "Please choose Pick up today or Delivery.");
+  if (b?.freeDelivery === true && hasDeliveryItem(items))
+    return fail(req, "Please choose only one delivery option.");
+  const freeDelivery = parseFreeDelivery(b, fulfillment, items);
   const submitted = fulfillment === "pickup" ? emptyAddress() : parseAddress(b.address);
   const address: Address = {
     street: submitted.street || savedAddress.street, apt: submitted.apt || savedAddress.apt,
@@ -1617,7 +1630,7 @@ async function updateQuote(req: Request, b: any, ip: string) {
   const addressSaved = await saveCustomerAddress(customerID, address);
   const { saleID, discountApplied, discountWarning } = await createUncompletedSale(customerID, lines, discount);
   let notes = d.Quote.notes || "Kiosk order";
-  if (!notes.includes(fulfillmentLabel(fulfillment))) notes += ` · ${fulfillmentLabel(fulfillment)}`;
+  if (!notes.includes(fulfillmentLabel(fulfillment, freeDelivery))) notes += ` · ${fulfillmentLabel(fulfillment, freeDelivery)}`;
   if (fulfillment === "delivery" && addressLine(address) && !notes.includes(addressLine(address)))
     notes += ` · Delivery address: ${addressLine(address)}`;
   if (b.wantText && !notes.includes("Ikeono")) notes += " · Text quote via Ikeono";
@@ -1650,12 +1663,12 @@ async function updateQuote(req: Request, b: any, ip: string) {
     discount: discount ? { ...discount, applied: discountApplied } : null });
   const [emailed, staffEmailed] = await Promise.all([
     b.wantEmail && email ? emailQuote(email, clean(b.name, 120), qnum, items,
-      "Updated quote. Tax is calculated at the counter.", discount, discountApplied, address, fulfillment)
+      "Updated quote. Tax is calculated at the counter.", discount, discountApplied, address, fulfillment, freeDelivery)
       : Promise.resolve(false),
     emailStaffQuote("updated", qnum,
       { name: clean(b.name, 120) || row?.customer_name || "Customer", phone, email,
         mode: row?.mode || "shop", notes },
-      items, discount, discountApplied, address, unmapped, fulfillment),
+      items, discount, discountApplied, address, unmapped, fulfillment, freeDelivery),
   ]);
   return json(req, { quoteNumber: qnum, emailed, staffEmailed, unmapped,
     discount: discount ? { ...discount, applied: discountApplied } : null,

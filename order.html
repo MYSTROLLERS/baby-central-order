@@ -41,6 +41,7 @@ body.gate-locked #gate{display:flex}
 .deliverybtn{border:3px solid #bcd8f0;background:#fff;border-radius:14px;padding:12px 10px;font-size:18px;font-weight:900;color:#234;cursor:pointer;line-height:1.3}
 .deliverybtn span{display:block;font-size:15px;font-weight:700;color:#567;margin-top:3px}
 .deliverybtn.on{border-color:#2a9d6e;background:#eefaf3;color:#176b47}.deliverybtn.on span{color:#2a9d6e}
+.deliverybtn.free{grid-column:1/-1}
 .discrow{display:flex;justify-content:space-between;align-items:center;font-size:22px;font-weight:800;color:#2a9d6e;margin-top:14px}
 .discrow button{background:none;border:none;color:#c0392b;font-size:20px;font-weight:800;cursor:pointer}
 .subtotal{display:flex;justify-content:space-between;font-size:22px;font-weight:700;color:#567;margin-top:16px}
@@ -398,6 +399,7 @@ const CART_SAVE_KEY='babyCentralKioskCartV1';
 const CART_SAVE_MAX_AGE_MS=30*60*1000;
 let orderSent=false;
 let fulfillment=''; // 'pickup' | 'delivery' (Mike Dec 20 2026)
+let freeDelivery=false; // explicit no-charge delivery choice (Mike Dec 20 2026)
 function cleanLine(l,catalog){
   if(!l||typeof l!=='object')return null;
   const qty=Math.floor(Number(l.qty??(catalog?1:NaN)));
@@ -421,7 +423,7 @@ function saveCart(){
   if(orderSent)return;
   try{
     if(!Object.keys(cart).length&&mode==='shop'){clearSavedCart();return}
-    localStorage.setItem(CART_SAVE_KEY,JSON.stringify({v:1,savedAt:Date.now(),mode,cart,fulfillment,
+    localStorage.setItem(CART_SAVE_KEY,JSON.stringify({v:1,savedAt:Date.now(),mode,cart,fulfillment,freeDelivery,
       registry:mode==='registry'&&registry
         ?{short_code:registry.short_code,parents:registry.parents,
           items:(registry.items||[]).map(l=>cleanLine(l,true)).filter(Boolean)}:null,
@@ -441,6 +443,7 @@ function restoreCart(){
   if(saved.mode==='quote'&&!saved.quote?.quoteNumber){clearSavedCart();return false}
   mode=saved.mode;cart=cleanCart(saved.cart);discount=null;orderSent=false;
   fulfillment=['pickup','delivery'].includes(saved.fulfillment)?saved.fulfillment:'';
+  freeDelivery=fulfillment==='delivery'&&saved.freeDelivery===true&&!Object.keys(cart).some(k=>k.startsWith('service:'));
   registry=mode==='registry'?saved.registry:null;
   quote=mode==='quote'?saved.quote:null;
   if(mode==='registry'){
@@ -608,7 +611,7 @@ async function api(action,body,retried){
 function show(v){document.querySelectorAll('.view').forEach(e=>e.classList.remove('on'));$('v-'+v).classList.add('on');window.scrollTo(0,0);armIdle()}
 function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(resetAll,(CFG.idleResetSeconds||180)*1000)}
 ['pointerdown','keydown'].forEach(e=>addEventListener(e,armIdle,{passive:true}));
-function resetAll(){shopPending=false;gateEmployeeId='';$('gate-staff').innerHTML='';document.body.classList.remove('gate-locked');$('gate-pin').value='';orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;fulfillment='';cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
+function resetAll(){shopPending=false;gateEmployeeId='';$('gate-staff').innerHTML='';document.body.classList.remove('gate-locked');$('gate-pin').value='';orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;fulfillment='';freeDelivery=false;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
   ['cname','cphone','cemail','cstreet','capt','ccity','cstate','czip','cnote','qphone','qnum','regfirst','reglast','regcode'].forEach(i=>$(i).value='');
   $('want-email').checked=$('want-text').checked=false;
   $('regbanner').style.display=$('quotebanner').style.display='none';
@@ -652,7 +655,7 @@ function toggleDelivery(code){
   // Tapping a $99/$149 charge means Delivery — set it automatically so
   // the buttons can stay visible at all times (Mike Dec 20 2026:
   // "Delivery 99 149 missing" when they hid behind the Delivery tap).
-  if(!wasOn)fulfillment='delivery';
+  if(!wasOn){fulfillment='delivery';freeDelivery=false}
   if(!wasOn)cart['service:'+code]={cartKey:'service:'+code,
     name:sv.name+' — '+sv.label,brand:'Baby Central service',
     sku:code,ean:code,upc:code,priceNum:sv.priceNum,qty:1};
@@ -660,7 +663,14 @@ function toggleDelivery(code){
 }
 function pickFulfillment(f){
   fulfillment=f;
-  if(f==='pickup')SERVICES.forEach(x=>delete cart['service:'+x.code]);
+  if(f==='pickup'){SERVICES.forEach(x=>delete cart['service:'+x.code]);freeDelivery=false}
+  render();renderCheckoutSummary();armIdle();
+}
+function toggleFreeDelivery(){
+  // "Free delivery" (Mike Dec 20 2026): explicit no-charge choice,
+  // mutually exclusive with the $99/$149 delivery charges.
+  freeDelivery=!freeDelivery;
+  if(freeDelivery){fulfillment='delivery';SERVICES.forEach(x=>delete cart['service:'+x.code])}
   render();renderCheckoutSummary();armIdle();
 }
 function fulfillmentBoxHtml(){
@@ -672,8 +682,8 @@ function fulfillmentBoxHtml(){
 function deliveryBoxHtml(){
   // Always visible (Mike Dec 20 2026) — tapping $99/$149 picks Delivery.
   return `<div class="deliverybox"><h3>&#128666; Delivery, Assembly, Removal Of All Box Of All Items</h3>
-  <p>Tap one to add it to the price. Tap again to remove it.</p>
-  <div class="deliverybtns">${SERVICES.map(sv=>{
+  <p>Tap one. Tap again to remove it.</p>
+  <div class="deliverybtns"><button type="button" class="deliverybtn free ${freeDelivery?'on':''}" onclick="toggleFreeDelivery()">${freeDelivery?'\u2713 ':''}Free delivery<span>${freeDelivery?'Chosen — no charge':'No charge'}</span></button>${SERVICES.map(sv=>{
     const on=deliveryQty(sv.code)>0;
     return `<button type="button" class="deliverybtn ${on?'on':''}" onclick="toggleDelivery('${sv.code}')">${on?'\u2713 ':''}${esc(sv.label)} — ${money(sv.priceNum)}<span>${on?'Added — tap to remove':'Tap to add'}</span></button>`}).join('')}
   </div></div>`;
@@ -807,7 +817,7 @@ async function applyDiscount(){
 }
 function removeDiscount(){discount=null;render()}
 function chg(k,d){if(!cart[k])return;cart[k].qty+=d;if(cart[k].qty<=0)delete cart[k];render()}
-function startShop(){orderSent=false;mode='shop';registry=null;quote=null;cart={};discount=null;fulfillment='';
+function startShop(){orderSent=false;mode='shop';registry=null;quote=null;cart={};discount=null;fulfillment='';freeDelivery=false;
   $('regbanner').style.display=$('quotebanner').style.display='none';render();show('shop')}
 async function findReg(){
   const first=$('regfirst').value.trim(),last=$('reglast').value.trim(),code=$('regcode').value.trim();
@@ -941,7 +951,7 @@ async function submitOrder(){
   const slowTimer=setTimeout(()=>{if($('send').disabled)$('send').textContent='Still saving… please do not tap again'},8000);
   try{
     const action=mode==='quote'?'update-quote':'create-quote';
-    const d=await api(action,{name,phone,email,address:fulfillment==='pickup'?{}:address,fulfillment,note,wantEmail,wantText,items,
+    const d=await api(action,{name,phone,email,address:fulfillment==='pickup'?{}:address,fulfillment,freeDelivery:fulfillment==='delivery'&&freeDelivery,note,wantEmail,wantText,items,
       discountToken:discount?discount.token:undefined,
       customerId:selectedCustomer?selectedCustomer.customerId:undefined,
       customerSearchToken:selectedCustomer?custToken:undefined,
@@ -953,7 +963,7 @@ async function submitOrder(){
     if(d.emailed)extra+='<br>Your quote was sent to your email.';
     if(wantText)extra+='<br>We will text your quote to your cell phone.';
     if(d.discount)extra+=`<br>Staff discount applied: -${money(d.discount.applied)}.`;
-    extra+=fulfillment==='pickup'?'<br><b>Pick up today.</b>':'<br><b>Delivery.</b>';
+    extra+=fulfillment==='pickup'?'<br><b>Pick up today.</b>':freeDelivery?'<br><b>Free delivery.</b>':'<br><b>Delivery.</b>';
     if(d.warning)extra+=`<br>${esc(d.warning)}`;
     $('done-text').innerHTML=(mode==='quote'
       ?'Quote updated and sent to the counter.<br>Please go to the counter and give your name or quote number. We will open your updated quote and you pay there.'
