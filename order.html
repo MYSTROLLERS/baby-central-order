@@ -291,15 +291,15 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <label>Your name</label><input id="cname" type="text" autocomplete="off">
 <label>Cell phone number</label><input id="cphone" type="tel" inputmode="tel">
 <label>Email (optional)</label><input id="cemail" type="email" autocomplete="off">
-<h2 style="margin-top:28px">Delivery address</h2>
-<p id="addrnote">Optional. Add it if you want delivery.</p>
+<div id="addrsection" style="display:none"><h2 style="margin-top:28px">Delivery address</h2>
+<p id="addrnote">Please enter the delivery address. Apartment is optional.</p>
 <div class="addrgrid">
 <div class="wide"><label>Street address</label><input id="cstreet" type="text" autocomplete="off" placeholder="Example: 123 Ocean Avenue"></div>
 <div class="wide"><label>Apartment / floor (optional)</label><input id="capt" type="text" autocomplete="off" placeholder="Example: Apt 4B"></div>
 <div><label>City</label><input id="ccity" type="text" autocomplete="off" placeholder="Brooklyn"></div>
 <div><label>State</label><input id="cstate" type="text" autocomplete="off" maxlength="2" placeholder="NY" style="text-transform:uppercase"></div>
 <div><label>ZIP code</label><input id="czip" type="text" inputmode="numeric" autocomplete="off" placeholder="11223"></div>
-</div>
+</div></div>
 <label>Note for us (optional)</label><input id="cnote" type="text">
 <label class="check"><input id="want-email" type="checkbox"> Email me my quote</label>
 <label class="check"><input id="want-text" type="checkbox"> Text me my quote</label>
@@ -397,6 +397,7 @@ const keyOf=p=>p.cartKey||((p.url||('item:'+p.itemID))+(p.variantId?'#variant='+
 const CART_SAVE_KEY='babyCentralKioskCartV1';
 const CART_SAVE_MAX_AGE_MS=30*60*1000;
 let orderSent=false;
+let fulfillment=''; // 'pickup' | 'delivery' (Mike Dec 20 2026)
 function cleanLine(l,catalog){
   if(!l||typeof l!=='object')return null;
   const qty=Math.floor(Number(l.qty??(catalog?1:NaN)));
@@ -420,7 +421,7 @@ function saveCart(){
   if(orderSent)return;
   try{
     if(!Object.keys(cart).length&&mode==='shop'){clearSavedCart();return}
-    localStorage.setItem(CART_SAVE_KEY,JSON.stringify({v:1,savedAt:Date.now(),mode,cart,
+    localStorage.setItem(CART_SAVE_KEY,JSON.stringify({v:1,savedAt:Date.now(),mode,cart,fulfillment,
       registry:mode==='registry'&&registry
         ?{short_code:registry.short_code,parents:registry.parents,
           items:(registry.items||[]).map(l=>cleanLine(l,true)).filter(Boolean)}:null,
@@ -439,6 +440,7 @@ function restoreCart(){
   if(saved.mode==='registry'&&!saved.registry?.short_code){clearSavedCart();return false}
   if(saved.mode==='quote'&&!saved.quote?.quoteNumber){clearSavedCart();return false}
   mode=saved.mode;cart=cleanCart(saved.cart);discount=null;orderSent=false;
+  fulfillment=['pickup','delivery'].includes(saved.fulfillment)?saved.fulfillment:'';
   registry=mode==='registry'?saved.registry:null;
   quote=mode==='quote'?saved.quote:null;
   if(mode==='registry'){
@@ -606,7 +608,7 @@ async function api(action,body,retried){
 function show(v){document.querySelectorAll('.view').forEach(e=>e.classList.remove('on'));$('v-'+v).classList.add('on');window.scrollTo(0,0);armIdle()}
 function armIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(resetAll,(CFG.idleResetSeconds||180)*1000)}
 ['pointerdown','keydown'].forEach(e=>addEventListener(e,armIdle,{passive:true}));
-function resetAll(){shopPending=false;gateEmployeeId='';$('gate-staff').innerHTML='';document.body.classList.remove('gate-locked');$('gate-pin').value='';orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
+function resetAll(){shopPending=false;gateEmployeeId='';$('gate-staff').innerHTML='';document.body.classList.remove('gate-locked');$('gate-pin').value='';orderSent=false;clearSavedCart();closePicker();closeDiscount();closeCustomerSearch();closeDeviceUnlock();custToken='';custEmployeeId='';selectedCustomer=null;$('cust-selected').innerHTML='';$('cust-query').value='';$('cust-results').innerHTML='';discount=null;fulfillment='';cart={};cartOpen=false;$('cart').classList.remove('open');$('cartbar-arrow').innerHTML='&#9650;';mode='shop';registry=null;quote=null;$('search').value='';
   ['cname','cphone','cemail','cstreet','capt','ccity','cstate','czip','cnote','qphone','qnum','regfirst','reglast','regcode'].forEach(i=>$(i).value='');
   $('want-email').checked=$('want-text').checked=false;
   $('regbanner').style.display=$('quotebanner').style.display='none';
@@ -652,7 +654,19 @@ function toggleDelivery(code){
     sku:code,ean:code,upc:code,priceNum:sv.priceNum,qty:1};
   render();renderCheckoutSummary();armIdle();
 }
+function pickFulfillment(f){
+  fulfillment=f;
+  if(f==='pickup')SERVICES.forEach(x=>delete cart['service:'+x.code]);
+  render();renderCheckoutSummary();armIdle();
+}
+function fulfillmentBoxHtml(){
+  const btn=(f,label,sub)=>`<button type="button" class="deliverybtn ${fulfillment===f?'on':''}" onclick="pickFulfillment('${f}')">${fulfillment===f?'\u2713 ':''}${label}<span>${sub}</span></button>`;
+  return `<div class="deliverybox"><h3>Pick up today or delivery?</h3>
+  <p>Please choose one.</p>
+  <div class="deliverybtns">${btn('pickup','Pick up today','Take it home today — no delivery charge')}${btn('delivery','Delivery','We deliver to your address')}</div></div>`;
+}
 function deliveryBoxHtml(){
+  if(fulfillment!=='delivery')return '';
   return `<div class="deliverybox"><h3>&#128666; Delivery, Assembly, Removal Of All Box Of All Items</h3>
   <p>Tap one to add it to the price. Tap again to remove it.</p>
   <div class="deliverybtns">${SERVICES.map(sv=>{
@@ -789,7 +803,7 @@ async function applyDiscount(){
 }
 function removeDiscount(){discount=null;render()}
 function chg(k,d){if(!cart[k])return;cart[k].qty+=d;if(cart[k].qty<=0)delete cart[k];render()}
-function startShop(){orderSent=false;mode='shop';registry=null;quote=null;cart={};discount=null;
+function startShop(){orderSent=false;mode='shop';registry=null;quote=null;cart={};discount=null;fulfillment='';
   $('regbanner').style.display=$('quotebanner').style.display='none';render();show('shop')}
 async function findReg(){
   const first=$('regfirst').value.trim(),last=$('reglast').value.trim(),code=$('regcode').value.trim();
@@ -845,10 +859,10 @@ function renderCheckoutSummary(){
   const lines=Object.values(cart),subtotal=lines.reduce((s,l)=>s+l.priceNum*l.qty,0),discAmt=discountAmount(subtotal);
   $('checkoutsummary').innerHTML=`<div class="subtotal"><span>Subtotal</span><span>${money(subtotal)}</span></div>`
     +(discount?`<div class="discrow"><span>${esc(discount.label)}</span><span>-${money(discAmt)}</span></div>`:'')
-    +deliveryBoxHtml()
+    +fulfillmentBoxHtml()+deliveryBoxHtml()
     +`<div class="total"><span>Total before tax</span><span>${money(Math.max(0,subtotal-discAmt))}</span></div>`
     +(lines.some(l=>l.priceAtCounter)?'<p class="taxnote">Delivery/setup service price is added at the counter.</p>':'');
-  $('addrnote').textContent=hasDelivery()?'Please enter the delivery address. Apartment is optional.':'Optional. Add it if you want delivery.';
+  $('addrsection').style.display=fulfillment==='delivery'?'block':'none';
   $('send').disabled=!lines.length;
 }
 function toCheckout(){
@@ -906,8 +920,9 @@ async function submitOrder(){
   const address=readAddress();
   $('checkouterr').innerHTML='';
   if(!name||phone.replace(/\D/g,'').length<10){$('checkouterr').innerHTML='<div class="err">Please enter your name and cell phone number.</div>';return}
-  const addrStarted=address.street||address.city||address.state||address.zip;
-  if((hasDelivery()||addrStarted)&&(!address.street||!address.city||!address.state||!address.zip)){
+  if(!fulfillment){$('checkouterr').innerHTML='<div class="err">Please choose Pick up today or Delivery.</div>';
+    document.querySelector('.deliverybox')?.scrollIntoView({behavior:'smooth',block:'center'});return}
+  if(fulfillment==='delivery'&&(!address.street||!address.city||!address.state||!address.zip)){
     $('checkouterr').innerHTML='<div class="err">Please enter the street address, city, state, and ZIP code for delivery. Apartment is optional.</div>';return}
   if(address.zip&&!/^\d{5}(-\d{4})?$/.test(address.zip)){
     $('checkouterr').innerHTML='<div class="err">Please check the ZIP code. Example: 11223.</div>';return}
@@ -922,7 +937,7 @@ async function submitOrder(){
   const slowTimer=setTimeout(()=>{if($('send').disabled)$('send').textContent='Still saving… please do not tap again'},8000);
   try{
     const action=mode==='quote'?'update-quote':'create-quote';
-    const d=await api(action,{name,phone,email,address,note,wantEmail,wantText,items,
+    const d=await api(action,{name,phone,email,address:fulfillment==='pickup'?{}:address,fulfillment,note,wantEmail,wantText,items,
       discountToken:discount?discount.token:undefined,
       customerId:selectedCustomer?selectedCustomer.customerId:undefined,
       customerSearchToken:selectedCustomer?custToken:undefined,
@@ -934,6 +949,7 @@ async function submitOrder(){
     if(d.emailed)extra+='<br>Your quote was sent to your email.';
     if(wantText)extra+='<br>We will text your quote to your cell phone.';
     if(d.discount)extra+=`<br>Staff discount applied: -${money(d.discount.applied)}.`;
+    extra+=fulfillment==='pickup'?'<br><b>Pick up today.</b>':'<br><b>Delivery.</b>';
     if(d.warning)extra+=`<br>${esc(d.warning)}`;
     $('done-text').innerHTML=(mode==='quote'
       ?'Quote updated and sent to the counter.<br>Please go to the counter and give your name or quote number. We will open your updated quote and you pay there.'
