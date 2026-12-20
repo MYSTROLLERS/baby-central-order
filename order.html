@@ -226,7 +226,7 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 }
 @media(min-width:1100px){.choices{grid-template-columns:1fr 1fr 1fr;max-width:1500px}.choice .t{font-size:34px}}
 </style></head><body>
-<section id="gate" aria-label="Staff PIN required"><div class="gatecard"><button class="back" onclick="cancelGate()">&larr; Back</button><img src="logo.png" alt="Baby Central"><h1>Staff PIN</h1><p id="gate-msg"></p><div id="gate-pin-box"><p>Enter your staff PIN to open Shop / Order Items. The PIN is asked every time you tap Shop.</p><div class="chips" id="gate-staff"></div><label>Your PIN</label><input id="gate-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="if(event.key==='Enter')submitGatePin()"><div id="gateerr"></div><button class="big" id="gate-unlock" onclick="submitGatePin()">Open Ordering</button></div></div></section>
+<section id="gate" aria-label="Staff PIN required"><div class="gatecard"><button class="back" onclick="cancelGate()">&larr; Back</button><img src="logo.png" alt="Baby Central"><h1>Staff PIN</h1><p id="gate-msg"></p><div id="gate-pin-box"><p>Enter your staff PIN to open Shop / Order Items. The PIN is asked every time you tap Shop.</p><div class="chips" id="gate-staff"></div><label>Your PIN</label><input id="gate-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="enterKey(event,submitGatePin)"><div id="gateerr"></div><button class="big" id="gate-unlock" onclick="submitGatePin()">Open Ordering</button></div></div></section>
 <header><img src="logo.png" alt="Baby Central"><div><h1>Order in Store</h1><p>Pick your items, pay at the counter</p></div>
 <button class="house" onclick="resetAll()" aria-label="Home">&#127968;</button></header>
 
@@ -240,8 +240,8 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <section id="v-quotesearch" class="view"><div class="form">
 <button class="back" onclick="show('start')">&larr; Back</button>
 <h2>Find My Quote</h2><p>Enter the cell phone number on the quote. If you have your quote number, add it too. For privacy, we cannot look up quotes by name alone.</p>
-<label>Cell phone number</label><input id="qphone" type="tel" inputmode="tel" placeholder="(718) 555-1234">
-<label>Quote number (if you have it)</label><input id="qnum" type="text" placeholder="Example: 1042">
+<label>Cell phone number</label><input id="qphone" type="tel" inputmode="tel" placeholder="(718) 555-1234" onkeydown="enterKey(event,findQuote)">
+<label>Quote number (if you have it)</label><input id="qnum" type="text" placeholder="Example: 1042" onkeydown="enterKey(event,findQuote)">
 <button class="big" onclick="findQuote()">Find My Quote</button>
 <div id="quoteerr"></div></div></section>
 
@@ -257,9 +257,9 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <section id="v-regsearch" class="view"><div class="form">
 <button class="back" onclick="show('start')">&larr; Back</button>
 <h2>Find a Registry</h2><p>Type the parent's first and last name, or the registry code.</p>
-<label>Parent first name</label><input id="regfirst" type="text">
-<label>Parent last name</label><input id="reglast" type="text">
-<label>Or registry code</label><input id="regcode" type="text" placeholder="Example: 5VCNJV">
+<label>Parent first name</label><input id="regfirst" type="text" onkeydown="enterKey(event,findReg)">
+<label>Parent last name</label><input id="reglast" type="text" onkeydown="enterKey(event,findReg)">
+<label>Or registry code</label><input id="regcode" type="text" placeholder="Example: 5VCNJV" onkeydown="enterKey(event,findReg)">
 <button class="big" onclick="findReg()">Find Registry</button>
 <div id="regresults"></div></div></section>
 
@@ -267,7 +267,7 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <div class="banner" id="regbanner" style="display:none"></div>
 <div class="banner purple" id="quotebanner" style="display:none"></div>
 <main class="shop"><div>
-<div class="searchrow"><input id="search" type="text" placeholder="Search strollers, cribs, brands..." oninput="render()"></div>
+<div class="searchrow"><input id="search" type="text" placeholder="Search strollers, cribs, brands..." oninput="render()" onkeydown="enterKey(event,render)"></div>
 <div class="chips" id="chips"></div>
 <div class="grid" id="grid"></div>
 <div id="more"></div>
@@ -325,12 +325,12 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <button class="back" onclick="closeDiscount()">&larr; Back</button>
 <h2>Staff Discount</h2><p class="sub">Staff only. Enter your PIN (same as Lightspeed) — we know who you are from the PIN. Choose percent or dollars, enter the amount for this customer. <b>Most discount is 30% off.</b></p>
 <div class="chips" id="disc-staff"></div>
-<label>Your PIN</label><input id="disc-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN">
+<label>Your PIN</label><input id="disc-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="enterKey(event,discPinEnter)">
 <label>Discount type</label>
 <div class="seg"><button id="disc-type-percent" class="on" onclick="setDiscType('percent')">Percent %</button>
 <button id="disc-type-dollar" onclick="setDiscType('dollar')">Dollars $</button></div>
 <label id="disc-amount-label">Percent off (most 30 — example: 10)</label>
-<input id="disc-amount" type="number" inputmode="decimal" min="0" max="30" step="any" placeholder="10">
+<input id="disc-amount" type="number" inputmode="decimal" min="0" max="30" step="any" placeholder="10" onkeydown="enterKey(event,applyDiscount)">
 <div id="discerr"></div>
 <button class="big" id="disc-apply" onclick="applyDiscount()">Apply Discount</button>
 </div></div>
@@ -340,12 +340,12 @@ aside.cart h3{font-size:26px;margin-bottom:8px;flex:none}
 <h2>Search customer by name or phone</h2><p class="sub">Staff only. Enter your PIN first. Then search by name or phone (email works too). Pick the existing customer so we don't make a duplicate. Phone and email stay hidden until you pick the customer.</p>
 <div id="cust-pin-box">
 <div class="chips" id="cust-staff"></div>
-<label>Your PIN</label><input id="cust-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN">
+<label>Your PIN</label><input id="cust-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Staff PIN" onkeydown="enterKey(event,unlockCustomerSearch)">
 <button class="big" id="cust-unlock" onclick="unlockCustomerSearch()">Unlock Customer Search</button>
 </div>
 <div id="cust-search-box" style="display:none">
 <label>Search by name or phone</label>
-<input id="cust-query" type="text" autocomplete="off" placeholder="Example: Smith, 7185551234, or email">
+<input id="cust-query" type="text" autocomplete="off" placeholder="Example: Smith, 7185551234, or email" onkeydown="enterKey(event,custQueryEnter)">
 <div id="cust-results"></div>
 </div>
 <div id="custerr"></div>
@@ -357,6 +357,13 @@ const CFG=window.KIOSK_CONFIG||{};
 let PRODUCTS=[],mode='shop',cat='All',cart={},registry=null,quote=null,idleTimer=null;
 let discount=null,discType='percent',discEmployeeId='',cartOpen=false;
 let custToken='',custEmployeeId='',selectedCustomer=null,custTimer=null,custSeq=0;
+// Enter key submits the safe boxes (Mike Dec 20, 2026): Staff PIN,
+// Find My Quote, Find a Registry, catalog search, staff discount,
+// customer search. Checkout boxes deliberately have NO Enter handler
+// so Enter can never send the order by accident.
+function enterKey(e,fn){if(e.key==='Enter'){e.preventDefault();fn()}}
+function discPinEnter(){if($('disc-amount').value.trim())applyDiscount();else $('disc-amount').focus()}
+function custQueryEnter(){clearTimeout(custTimer);runCustomerSearch()}
 function syncOverlay(){document.body.classList.toggle('overlay-open',$('overlay').classList.contains('on')||$('disc-overlay').classList.contains('on')||$('cust-overlay').classList.contains('on'))}
 function toggleCart(){cartOpen=!cartOpen;$('cart').classList.toggle('open',cartOpen);$('cartbar-arrow').innerHTML=cartOpen?'&#9660;':'&#9650;';render();armIdle()} // {type,value,token,label} staff-approved
 // Quick-add services from Mike's Lightspeed system (Dec 17 2026). Codes are
