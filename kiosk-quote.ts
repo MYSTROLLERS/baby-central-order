@@ -791,11 +791,19 @@ async function resolveItemID(item: any): Promise<string | null> {
         const r = await fetchTimeout(u.origin + u.pathname + "?format=json",
           { headers: { Accept: "application/json" } }).catch(() => null);
         const prod = r?.ok ? (await r.json().catch(() => ({})))?.product : null;
-        const vars = Object.values(prod?.variants ?? {}) as any[];
+        // Single-variant products return variants:false and carry the
+        // codes at product level (Mike's $170 Doona base, Dec 20 2026:
+        // sku/ean on prod, no variants — still "need help at counter").
+        // Product-level codes equal ONE variant on matrix products, so
+        // only trust them when there are no variants to choose between.
+        const vars = (prod?.variants && typeof prod.variants === "object")
+          ? Object.values(prod.variants) as any[] : [];
         const v = vars.find((x: any) => String(x.id) === variantId)
           ?? (vars.length === 1 ? vars[0] : undefined)
           ?? vars.find((x: any) => clean(x.title, 80).toLowerCase() === "default");
         if (v) codes = [v.ean, v.sku].map((c) => clean(c, 80)).filter(Boolean);
+        if (!codes.length && !vars.length && prod)
+          codes = [prod.ean, prod.sku, prod.code].map((c) => clean(c, 80)).filter(Boolean);
       }
     } catch { /* fall through to unmapped */ }
   }
@@ -852,7 +860,9 @@ async function productVariants(req: Request, b: any, ip: string) {
   if (!r?.ok) return fail(req, "Could not load choices for this item. Please ask us at the counter.", 502);
   const prod = (await r.json().catch(() => ({})))?.product;
   if (!prod) return fail(req, "Could not load choices for this item. Please ask us at the counter.", 502);
-  const variants = Object.values(prod.variants ?? {}).map((v: any) => ({
+  const rawVars = (prod.variants && typeof prod.variants === "object")
+    ? Object.values(prod.variants) as any[] : [];
+  const variants = rawVars.map((v: any) => ({
     variantId: String(v.id),
     label: clean(v.title, 160).replace(/\u200b/g, "").trim(),
     sku: clean(v.sku, 80), ean: clean(v.ean, 40),
@@ -861,7 +871,11 @@ async function productVariants(req: Request, b: any, ip: string) {
     inStock: !!v.stock?.on_stock,
     stockNote: clean(v.stock?.delivery?.title, 80),
   })).filter((v: any) => v.label && v.label.toLowerCase() !== "default");
-  const data = { variants };
+  // No choices to pick: hand the page the product-level codes so the
+  // cart line carries sku/ean from the start (variants:false products).
+  const data = { variants,
+    sku: variants.length ? "" : clean(prod.sku || prod.code, 80),
+    ean: variants.length ? "" : clean(prod.ean, 40) };
   variantCache.set(key, { at: Date.now(), data });
   return json(req, data);
 }

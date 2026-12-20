@@ -649,6 +649,10 @@ function toggleDelivery(code){
   const sv=SERVICES.find(x=>x.code===code);if(!sv)return;
   const wasOn=deliveryQty(code)>0;
   SERVICES.forEach(x=>delete cart['service:'+x.code]);
+  // Tapping a $99/$149 charge means Delivery — set it automatically so
+  // the buttons can stay visible at all times (Mike Dec 20 2026:
+  // "Delivery 99 149 missing" when they hid behind the Delivery tap).
+  if(!wasOn)fulfillment='delivery';
   if(!wasOn)cart['service:'+code]={cartKey:'service:'+code,
     name:sv.name+' — '+sv.label,brand:'Baby Central service',
     sku:code,ean:code,upc:code,priceNum:sv.priceNum,qty:1};
@@ -666,7 +670,7 @@ function fulfillmentBoxHtml(){
   <div class="deliverybtns">${btn('pickup','Pick up today','Take it home today — no delivery charge')}${btn('delivery','Delivery','We deliver to your address')}</div></div>`;
 }
 function deliveryBoxHtml(){
-  if(fulfillment!=='delivery')return '';
+  // Always visible (Mike Dec 20 2026) — tapping $99/$149 picks Delivery.
   return `<div class="deliverybox"><h3>&#128666; Delivery, Assembly, Removal Of All Box Of All Items</h3>
   <p>Tap one to add it to the price. Tap again to remove it.</p>
   <div class="deliverybtns">${SERVICES.map(sv=>{
@@ -734,7 +738,7 @@ async function addItem(k){const p=findProduct(k);if(!p)return;
   try{
     const d=await api('product-variants',{url:p.url});
     const vs=d.variants||[];
-    if(!vs.length){closePicker();addToCart(p,null);return}
+    if(!vs.length){closePicker();addToCart({...p,sku:d.sku||p.sku,ean:d.ean||p.ean,upc:d.ean||p.upc},null);return}
     if(vs.length===1){closePicker();addToCart(p,vs[0]);return}
     $('picksub').textContent='Choose your color / size, then tap Add to Order.';
     $('vopts').innerHTML=vs.map((v,i)=>`<button class="vopt" id="vopt-${i}" onclick="selectVariant(${i})">
