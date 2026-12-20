@@ -652,9 +652,8 @@ function toggleDelivery(code){
   const sv=SERVICES.find(x=>x.code===code);if(!sv)return;
   const wasOn=deliveryQty(code)>0;
   SERVICES.forEach(x=>delete cart['service:'+x.code]);
-  // Tapping a $99/$149 charge means Delivery — set it automatically so
-  // the buttons can stay visible at all times (Mike Dec 20 2026:
-  // "Delivery 99 149 missing" when they hid behind the Delivery tap).
+  // Tapping a $99/$149 charge means Delivery — keep fulfillment in sync
+  // (the charge buttons only show after Delivery is tapped).
   if(!wasOn){fulfillment='delivery';freeDelivery=false}
   if(!wasOn)cart['service:'+code]={cartKey:'service:'+code,
     name:sv.name+' — '+sv.label,brand:'Baby Central service',
@@ -680,7 +679,10 @@ function fulfillmentBoxHtml(){
   <div class="deliverybtns">${btn('pickup','Pick up today','Take it home today — no delivery charge')}${btn('delivery','Delivery','We deliver to your address')}</div></div>`;
 }
 function deliveryBoxHtml(){
-  // Always visible (Mike Dec 20 2026) — tapping $99/$149 picks Delivery.
+  // Delivery charges show only after Delivery is tapped (Mike Dec 20
+  // 2026: "Only when you click delivery") — hidden for Pick up today
+  // and before a choice is made.
+  if(fulfillment!=='delivery')return '';
   return `<div class="deliverybox"><h3>&#128666; Delivery, Assembly, Removal Of All Box Of All Items</h3>
   <p>Tap one. Tap again to remove it.</p>
   <div class="deliverybtns"><button type="button" class="deliverybtn free ${freeDelivery?'on':''}" onclick="toggleFreeDelivery()">${freeDelivery?'\u2713 ':''}Free delivery<span>${freeDelivery?'Chosen — no charge':'No charge'}</span></button>${SERVICES.map(sv=>{
